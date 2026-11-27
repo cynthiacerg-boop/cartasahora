@@ -154,6 +154,10 @@
     /* "¿Buscás otra lectura?": discreto y secundario, no compite con el botón de pago de Carta Completa */
     .otras-lecturas-toggle { text-align: center; margin: 28px 0 8px; }
     .otras-lecturas-titulo { font-family: 'Montserrat', sans-serif; font-size: 13.5px; color: rgba(255,255,255,0.55); margin-bottom: 12px; }
+    /* Gate de email de la lectura esencial: bloque de desbloqueo bajo la primera sección */
+    .gate-esencial { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 22px; padding: 20px 18px; border: 1px solid rgba(130,179,102,0.35); border-radius: 12px; background: rgba(130,179,102,0.06); }
+    .gate-esencial-titulo { font-family: 'Playfair Display', serif; font-size: 19px; color: #f0ede8; line-height: 1.35; }
+    .gate-esencial .btn-primary { margin-top: 2px; letter-spacing: 0.1em; }
     .btn-otras-lecturas { padding: 12px 22px; min-height: 44px; background: none; border: 1px solid rgba(255,255,255,0.18); border-radius: 10px; color: rgba(255,255,255,0.7); font-family: 'Montserrat', sans-serif; font-size: 13.5px; cursor: pointer; transition: color 0.2s, border-color 0.2s; }
     .btn-otras-lecturas:hover { color: #fff; border-color: rgba(255,255,255,0.4); }
     #otras-lecturas { margin-top: 20px; }
@@ -391,6 +395,23 @@
           <p style="font-size:13px;color:rgba(255,255,255,0.3);text-align:center;">Cargando tu lectura...</p>
         </div>
       </div>
+
+      <!-- GATE DE EMAIL: bajo la primera sección. Ver renderEsencialConGate / enviarGateEsencial. -->
+      <div id="gate-esencial" class="gate-esencial hidden">
+        <div class="gate-esencial-titulo">Tu lectura sigue: cómo sentís y cómo te ven los demás</div>
+        <p style="font-size:13.5px;color:rgba(255,255,255,0.7);line-height:1.6;margin:0;">Dejá tu mail y la ves completa ahora. También te la mandamos para que la tengas guardada.</p>
+        <input type="email" id="gate-email" placeholder="Tu email" autocomplete="email" />
+        <!-- Casilla separada del acceso a la lectura: viene tildada y se puede destildar. -->
+        <label style="display:grid;grid-template-columns:16px 1fr;gap:8px;font-size:12px;color:rgba(255,255,255,0.85);cursor:pointer;line-height:1.5;width:100%;box-sizing:border-box;text-transform:none;letter-spacing:normal;font-weight:400;">
+          <input type="checkbox" id="gate-marketing" checked style="margin-top:2px;flex-shrink:0;" />
+          <span style="flex:1;">Quiero recibir novedades y lecturas de Espacio Libra. Me doy de baja cuando quiera.</span>
+        </label>
+        <p style="font-size:12px;color:rgba(255,255,255,0.6);line-height:1.5;margin:0;text-align:left;">Al continuar aceptás los <a href="https://espaciolibra.com/terminos" target="_blank" style="color:#82B366;">términos y condiciones</a>.</p>
+        <button type="button" id="gate-btn" class="btn-primary" disabled onclick="enviarGateEsencial()">Ver mi lectura completa</button>
+        <p id="gate-error" class="error-msg hidden"></p>
+      </div>
+      <!-- Resto de la lectura mientras el gate está activo: títulos + relleno borroso (el texto real no está en el DOM). -->
+      <div id="esencial-resto"></div>
 
       <!-- ENVIAR LA LECTURA POR MAIL: visible apenas la lectura está lista (la muestra calcularCarta). -->
       <div class="lectura-acciones hidden" id="bloque-guardar-esencial" style="margin-top:26px;padding-top:22px;border-top:1px solid rgba(255,255,255,0.08);">
@@ -2496,9 +2517,10 @@ function _buildPayload(producto) {
   return {
     producto,
     nombre: document.getElementById('nombre')?.value?.trim() || '',
-    // El pago ya NO pide email: nunca se manda uno inventado ni el de la pasarela.
-    // El email opcional se solicita después, para enviar la copia de la lectura.
-    email:  '',
+    // El pago no pide email en el formulario: solo se manda el que la persona escribió ella misma en el
+    // gate de la lectura esencial (sessionStorage 'lead_email'); si no lo dejó, va vacío. Nunca uno
+    // inventado ni el de la pasarela.
+    email:  _emailLeadSesion(),
     // Token opaco del lead (no es un dato personal): el worker lo usa para marcar la compra en el
     // lead correcto y activar el bonus del mail 5, sin depender del mail de la pasarela.
     lt:     _leadTokenActual(),
@@ -2807,8 +2829,8 @@ async function generarYEnviarLectura(producto, nombre, extras, esPrueba, pagoId)
 // ese pago en KV y vincula la compra al lead (corta el drip que vende la Carta Completa a
 // quien ya compró y habilita el cross-sell correcto). El navegador NO decide la compra:
 // solo pasa el id; el worker confirma contra pago:<id>. Nunca usa el email de la pasarela.
-function guardarLead(email, aceptaMarketing, pagoId){
-  if(!email || !email.includes('@')) return;
+function guardarLead(email, aceptaMarketing, pagoId, metodo){
+  if(!email || !email.includes('@')) return Promise.resolve(false);
   const cd = (typeof cartaData!=='undefined' && cartaData && cartaData.chart_data) ? cartaData.chart_data : null;
   const cartaNatal = cd ? { subject: cd.subject, houses: cd.houses, aspects: cd.aspects } : null;
   const nacimiento = {
@@ -2819,19 +2841,22 @@ function guardarLead(email, aceptaMarketing, pagoId){
     pais:   document.getElementById('pais')?.value?.trim() || 'Argentina'
   };
   const nombre = document.getElementById('nombre')?.value?.trim() || '';
-  fetch(`${WORKER_URL}/guardar-lead`,{method:'POST',headers:{'Content-Type':'application/json'},
+  // Devuelve una promesa que resuelve true si el worker confirmó el lead (el gate de la esencial espera eso).
+  // metodo (opcional): se manda como parámetro `method` de generate_lead; sin él, el evento sale como siempre.
+  return fetch(`${WORKER_URL}/guardar-lead`,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({ email, nombre, acepta_marketing:!!aceptaMarketing, nacimiento, cartaNatal, pagoId: pagoId||'' })})
     .then(async function(res){
-      if(!(res && res.ok)) return;
-      ga4Once('ga4_generate_lead','generate_lead'); // solo si el guardado fue exitoso
+      if(!(res && res.ok)) return false;
+      ga4Once('ga4_generate_lead','generate_lead', metodo ? { method: metodo } : undefined); // solo si el guardado fue exitoso
       try{
         const d = await res.json();
         _guardarLeadToken(d.token);
         // Compra hecha en otro dispositivo con un bonus vigente: al dejar su mail recupera su lead.
         if(d.bonus && pagoId) mostrarRegaloTransitos({pagoId});
       }catch(e){}
+      return true;
     })
-    .catch(()=>{});
+    .catch(()=>false);
 }
 
 // ── REGALO: Tránsitos Actuales con la Carta Completa (mail 5) ──
@@ -2864,6 +2889,115 @@ async function generarRegaloTransitos(token){
   await generarYEnviarLectura('transitos', nombre, {}, true);
   if(document.getElementById('card-lectura-transitos')?.querySelector('[id^="texto-lectura-"]')) document.getElementById('card-regalo-transitos')?.remove();
   else document.getElementById('btn-regalo-transitos')?.removeAttribute('disabled');
+}
+
+// ── GATE DE EMAIL DE LA LECTURA ESENCIAL ──
+// La esencial llega completa en una sola respuesta (interpBasica / _lecturaContexto['esencial'].texto /
+// caché). Mientras el gate está activo se muestra completa solo la primera sección; el resto son
+// títulos con relleno genérico borroso (el texto real NO está en el DOM). Al dejar el mail y confirmar
+// el lead se vuelve a renderizar la lectura entera desde memoria, sin llamar otra vez a la API.
+const _EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+let _esencialDesbloqueadaMem = false;
+function _emailLeadSesion(){ try{ return sessionStorage.getItem('lead_email')||''; }catch(e){ return ''; } }
+// Se saltea el gate si: origen upgrade/retorno (ya compró o viene de un mail), ya hay lead_token
+// (?lead= o un lead guardado antes) o ya desbloqueó la esencial en este navegador.
+function _gateEsencialOmitido(origen){
+  if(origen==='upgrade' || origen==='retorno') return true;
+  if(_esencialDesbloqueadaMem || _leadToken) return true;
+  try{ if(localStorage.getItem('lead_token')) return true; }catch(e){}
+  try{ if(localStorage.getItem('esencial_desbloqueada')==='1') return true; }catch(e){}
+  return false;
+}
+// Parte el texto en secciones por los títulos **…** (mismo criterio que renderInterp).
+function _dividirEsencial(texto){
+  const secs=[]; let actual=null;
+  String(texto||'').split('\n').forEach(function(l){
+    const esTitulo=l.startsWith('**') && l.includes('**',2);
+    if(esTitulo){ actual={ titulo:l.replace(/\*\*/g,'').trim(), lineas:[l] }; secs.push(actual); }
+    else if(actual){ actual.lineas.push(l); }
+  });
+  return secs;
+}
+const _RELLENO_GATE_GANCHO = 'Hay un patrón concreto que se repite en esta área de tu vida, y tiene una explicación que todavía no viste en tu carta.';
+function renderEsencialConGate(texto){
+  const secs=_dividirEsencial(texto);
+  if(secs.length<2) return false;   // formato inesperado: no se bloquea nada
+  // 1) Primera sección completa.
+  renderInterp(secs[0].lineas.join('\n'),'interpretacion-basica');
+  // 2) Resto: título real + relleno genérico borroso (sin chip: el bloque de desbloqueo está arriba).
+  const resto=document.getElementById('esencial-resto'); if(!resto) return false;
+  resto.innerHTML='';
+  const claves=['luna','ascendente'];
+  secs.slice(1).forEach(function(sec,i){
+    const b=document.createElement('div'); b.className='interp-block';
+    const t=document.createElement('div'); t.className='interp-title'; t.textContent=sec.titulo; b.appendChild(t);
+    const w=document.createElement('div'); w.className='texto-bloqueado';
+    const f=document.createElement('p'); f.className='texto-bloqueado-relleno'; f.setAttribute('aria-hidden','true');
+    f.textContent = claves[i] ? _RELLENO_BLOQUEADO[claves[i]] : _RELLENO_GATE_GANCHO;
+    w.appendChild(f);
+    w.addEventListener('click', function(){ const g=document.getElementById('gate-esencial'); if(g){ g.scrollIntoView({behavior:'smooth',block:'center'}); document.getElementById('gate-email')?.focus({preventScroll:true}); } });
+    b.appendChild(w); resto.appendChild(b);
+  });
+  // 3) Bloque de desbloqueo; el CTA temprano de Carta Completa espera a que se desbloquee.
+  ocultar('cta-temprano-completa');
+  mostrar('gate-esencial');
+  ga4Once('ga4_gate_esencial_visto','gate_esencial_visto', _needParams());
+  return true;
+}
+// Botón habilitado solo con un email válido.
+document.addEventListener('input', function(e){
+  if(!e.target || e.target.id!=='gate-email') return;
+  const btn=document.getElementById('gate-btn'); if(btn) btn.disabled = !_EMAIL_RE.test((e.target.value||'').trim());
+});
+document.addEventListener('keydown', function(e){
+  if(e.key==='Enter' && e.target && e.target.id==='gate-email'){ const btn=document.getElementById('gate-btn'); if(btn && !btn.disabled) enviarGateEsencial(); }
+});
+// Vuelve a renderizar la lectura completa desde memoria (con los candados hacia Carta Completa de siempre).
+function desbloquearEsencial(){
+  const texto=_lecturaContexto['esencial']?.texto || '';
+  ocultar('gate-esencial');
+  const resto=document.getElementById('esencial-resto'); if(resto) resto.innerHTML='';
+  renderInterp(texto,'interpretacion-basica');
+  agregarBloquesBloqueados('interpretacion-basica');
+  ocultar('bloque-guardar-esencial');   // la lectura ya se pidió por mail en el gate
+  mostrar('cta-temprano-completa');
+}
+async function enviarGateEsencial(){
+  const btn=document.getElementById('gate-btn'); if(!btn || btn.disabled) return;
+  const email=(document.getElementById('gate-email')?.value||'').trim();
+  const errEl=document.getElementById('gate-error');
+  if(!_EMAIL_RE.test(email)){ if(errEl){ errEl.textContent='Ingresá un email válido.'; errEl.classList.remove('hidden'); } return; }
+  const acepta=!!document.getElementById('gate-marketing')?.checked;
+  const _lbl=btn.textContent;
+  btn.disabled=true; btn.textContent='Un momento…';
+  if(errEl) errEl.classList.add('hidden');
+  // Confirmación del lead (con tope de 12 s para no dejar el botón colgado).
+  const ok = await Promise.race([ guardarLead(email, acepta, '', 'gate_esencial'), new Promise(function(r){ setTimeout(function(){ r(false); }, 12000); }) ]);
+  if(!ok){
+    if(errEl){ errEl.textContent='No pudimos guardar tu mail en este momento. Probá de nuevo.'; errEl.classList.remove('hidden'); }
+    btn.textContent=_lbl; btn.disabled=!_EMAIL_RE.test((document.getElementById('gate-email')?.value||'').trim());
+    return;
+  }
+  _esencialDesbloqueadaMem=true;
+  try{ sessionStorage.setItem('lead_email', email); }catch(e){}
+  try{ localStorage.setItem('esencial_desbloqueada','1'); }catch(e){}
+  desbloquearEsencial();
+  _enviarEsencialEnSegundoPlano(email);   // sin await: no bloquea ni tapa la lectura
+}
+// Manda la esencial completa por mail (mismo endpoint y cuerpo que enviarPorMail('esencial')). Si falla,
+// solo queda en consola y en GA4: nunca se muestra un error sobre la lectura ya desbloqueada.
+async function _enviarEsencialEnSegundoPlano(email){
+  try{
+    const ctx=_lecturaContexto['esencial']; if(!ctx || !ctx.texto) return;
+    ga4('lectura_email_solicitado',{item_id:'esencial'});
+    let rueda=''; try{ rueda=await rasterizarRueda(); }catch(e){}
+    const res=await fetch(`${WORKER_URL}/enviar-lectura`,{ method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ email, nombre:ctx.nombre, producto:'esencial', texto:ctx.texto, token:'', pagoId:'',
+        fecha:ctx.fecha, hora:ctx.hora, ciudad:ctx.ciudad, pais:ctx.pais, rueda, posiciones:[] }) });
+    const data=await res.json();
+    if(data && data.ok) ga4('lectura_email_enviada',{item_id:'esencial'});
+    else { console.warn('Envío de la esencial por mail falló:', data && data.error); ga4('lectura_email_error',{item_id:'esencial',motivo:'envio'}); }
+  }catch(e){ console.warn('Envío de la esencial por mail falló:', e); ga4('lectura_email_error',{item_id:'esencial',motivo:'conexion'}); }
 }
 
 // ── CAPTURA DE LEADS (paso 2) ──
@@ -3064,10 +3198,16 @@ async function calcularCarta(origen) {
         else{interpBasica=await llamarClaude(prompt, '', '', '', '', '', SYSTEM_NATAL_ESENCIAL);}
         interpBasica=limpiarEsencial(interpBasica);                 // postproceso determinístico, SOLO esencial
         if(!esencialCached){try{localStorage.setItem(esencialKey,interpBasica);}catch(e){}}
-        renderInterp(interpBasica,'interpretacion-basica');
-        agregarBloquesBloqueados('interpretacion-basica');
         _lecturaContexto['esencial']={nombre,productoNombre:'Lectura Esencial Gratuita',texto:interpBasica,codigoPromo:'',fecha,hora,ciudad,pais};
-        mostrar('bloque-guardar-esencial'); // recién con la lectura lista se ofrece enviarla por mail
+        if(!_gateEsencialOmitido(origen) && renderEsencialConGate(interpBasica)){
+          // Gate activo: solo la primera sección completa + bloque de desbloqueo. NO se ofrece el envío por mail suelto.
+        } else {
+          renderInterp(interpBasica,'interpretacion-basica');
+          agregarBloquesBloqueados('interpretacion-basica');
+          // Quien ya dejó su mail (lead_token / bandera) no necesita el bloque "Envialo a tu mail".
+          let _yaDejoMail=_esencialDesbloqueadaMem||!!_leadToken; try{ _yaDejoMail=_yaDejoMail||!!localStorage.getItem('lead_token')||localStorage.getItem('esencial_desbloqueada')==='1'; }catch(e){}
+          if(!_yaDejoMail) mostrar('bloque-guardar-esencial'); // recién con la lectura lista se ofrece enviarla por mail
+        }
       }
       catch(claudeErr){console.error('Error Claude:',claudeErr);document.getElementById('interpretacion-basica').innerHTML='<p class="interp-text" style="color:rgba(255,255,255,0.4);text-align:center;padding:20px 0;">No se pudo cargar la lectura en este momento. Tu carta natal calculada es correcta.</p>';}
     }
@@ -3136,6 +3276,10 @@ function reiniciar(){
   // El bloque "Envialo a tu mail" vuelve a ocultarse y a su estado inicial hasta que haya otra lectura.
   ocultar('bloque-guardar-esencial');
   ['success-email-esencial','error-email-esencial'].forEach(ocultarMsg);
+  // Gate de la esencial: vuelve a su estado inicial (la próxima consulta decide de nuevo si se muestra).
+  ocultar('gate-esencial'); ocultarMsg('gate-error'); const _rg=document.getElementById('esencial-resto'); if(_rg) _rg.innerHTML='';
+  const _gb=document.getElementById('gate-btn'); if(_gb){ _gb.disabled=!_EMAIL_RE.test((document.getElementById('gate-email')?.value||'').trim()); _gb.textContent='Ver mi lectura completa'; }
+  if(LECTURA_ESENCIAL_ACTIVA) mostrar('cta-temprano-completa');
   const _mkEs=document.getElementById('marketing-esencial'); if(_mkEs) _mkEs.checked=_mkEs.defaultChecked;
   // Restaurar los botones de compra: tras una compra exitosa quedan en display:none (líneas 1900-1901) o deshabilitados.
   document.querySelectorAll('[id^="btn-paypal-"],[id^="btn-mp-"]').forEach(b=>{b.style.display='';b.disabled=false;b.style.opacity='';});

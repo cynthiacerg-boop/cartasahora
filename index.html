@@ -1422,6 +1422,20 @@ async function llamarClaude(prompt, pagoId, promoTok, producto, nombre, modelo, 
   return '';
 }
 
+// Lectura esencial gratuita: el Worker arma el prompt y devuelve el texto ya limpio + un lecturaId
+// (el texto queda guardado 48 h en el Worker y es lo único que se puede mandar por mail).
+// Devuelve { texto, lecturaId }. Lanza Error si el Worker no pudo generarla.
+async function llamarEsencial(nombre, chartData, need) {
+  const cd = (chartData && chartData.chart_data) || {};
+  const res = await fetch(`${WORKER_URL}/interpretar`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({producto: 'esencial', nombre, need: need || '', chartData: {subject: cd.subject, houses: cd.houses, aspects: cd.aspects}})});
+  if (!res.ok) throw new Error('Error al obtener la interpretación.');
+  const data = await res.json();
+  const texto = (data.content && Array.isArray(data.content)) ? data.content.map(b => b.text || '').join('') : '';
+  if (!texto) throw new Error('Lectura vacía.');
+  return {texto, lecturaId: data.lecturaId || ''};
+}
+
 function createSVGEl(tag) { return document.createElementNS('http://www.w3.org/2000/svg', tag); }
 
 // Muestra el gráfico oficial que devuelve la Astrologer API (SVG ya renderizado, theme claro
@@ -1767,138 +1781,9 @@ PRINCIPIOS DE INTERPRETACIÓN:
 - Usás títulos de sección entre dobles asteriscos en línea propia.
 - NUNCA menciones autores, escuelas o metodologías específicas.`;
 
-// ── SYSTEM PROPIO DE LA LECTURA ESENCIAL GRATUITA (natal descriptivo, NO evolutivo) ──
-// Se usa SOLO para la esencial (no lo comparten los productos pagos, que siguen con SYSTEM_EVOLUTIVO).
-const SYSTEM_NATAL_ESENCIAL = `Sos una astróloga que hace lecturas natales DESCRIPTIVAS, cálidas y humanas, en castellano rioplatense (voseo). Interpretás la carta de nacimiento tal como es: describís cómo la persona funciona, qué la caracteriza y qué necesita, con calidez y cercanía.
-
-NO es una lectura evolutiva, terapéutica ni predictiva: NO hablás del "alma", ni de "puntos de evolución/pasado", ni de "lo que la persona vino a desarrollar o activar", ni de que algo "todavía no está integrado". NO hablás de tránsitos, futuro ni de lo que le está pasando ahora.
-
-Hablás siempre de POSIBILIDADES y tendencias ("podrías", "puede aparecer", "hay una necesidad de", "esta combinación puede expresarse como"), nunca como diagnóstico ni sentencia.
-
-NO atribuís heridas, traumas, mecanismos de defensa, causas biográficas ni carencias psicológicas. NO usás calificativos negativos sobre la persona. Describís con matices, no con juicios.
-
-Cada afirmación se apoya en un dato astrológico concreto (planeta + signo + casa, o un aspecto calculado que se te da). No inventás datos ni relaciones que no estén en la carta.
-
-Usás títulos de sección entre dobles asteriscos en línea propia. Nunca mencionás autores, escuelas ni metodologías, ni el nombre técnico de los aspectos.
-
-LENGUAJE NEUTRO OBLIGATORIO: nunca uses adjetivos o participios con género referidos a la persona (viva, interesada, orientada, cansado, único/a, vos misma/mismo). Reformulá con verbos o sustantivos: 'sentís que estás viva' → 'sentís vitalidad'; 'vos misma' → 'vos'. Palabras prohibidas referidas a la persona: segura/seguro, serena/sereno, tranquila/tranquilo, sola/solo, lista/listo, cansada/cansado, viva/vivo, interesada/interesado, orientada/orientado, única/único, misma/mismo. Reemplazos: 'sentirte segura' → 'sentir seguridad'; 'te presentás serena' → 'transmitís serenidad'. Revisá el texto final antes de entregarlo.`;
-
-// ── PROMPT BÁSICO (lectura gratuita) ──
-function buildPromptBasico(nombre, chartData, need) {
-  const subject=chartData?.chart_data?.subject||{};
-  const sol=subject.sun,luna=subject.moon,asc=subject.first_house||subject.ascendant||subject.asc||null;
-  const solSign=SIGN_MAP[sol?.sign]||sol?.sign||'?',lunaSign=SIGN_MAP[luna?.sign]||luna?.sign||'?';
-  const solHouse=HOUSE_MAP[sol?.house]||'?',lunaHouse=HOUSE_MAP[luna?.house]||'?';
-  const ascSign=asc?(SIGN_MAP[asc?.sign]||asc?.sign):'?';
-  // ── Datos extra SOLO para la sección 4 (el gancho), según la necesidad elegida en el modal ──
-  // Insumo interno del modelo: esa sección nunca los nombra. Todo sale de chart_data.subject/houses/aspects.
-  const grupo = need==='purpose_direction'?'proposito' : need==='relationships'?'vinculo' : need==='work_money'?'trabajo' : need==='current_change'?'cambio' : 'patron';
-  const TITULO_GANCHO = {
-    proposito:'Lo que tu carta dice sobre tu dirección',
-    vinculo:'Lo que tu carta dice sobre cómo amás',
-    trabajo:'Lo que tu carta dice sobre tu trabajo',
-    cambio:'Lo que tu carta dice sobre este cambio',
-    patron:'Un patrón que se repite en vos'
-  }[grupo];
-  const _hs=chartData?.chart_data?.houses||{};
-  const _signoDe=p=>p?(SIGN_MAP[p.sign]||p.sign||'?'):'?';
-  const _ptxt=(nom,p)=>p?`${nom} en ${_signoDe(p)}, casa ${HOUSE_MAP[p.house]||'?'}`:null;
-  const _cuspide=(num,k)=>{const c=_hs[k]||subject[k];return c?.sign?`Casa ${num} en ${SIGN_MAP[c.sign]||c.sign}`:null;};
-  const _aspMin=(A,B)=>{
-    const ok=(n,L)=>L.includes(String(n||'').toLowerCase());
-    let best=null;
-    (chartData?.chart_data?.aspects||[]).forEach(a=>{
-      if(!['conjunction','opposition','trine','square','sextile'].includes(a.aspect)) return;
-      if(!((ok(a.p1_name,A)&&ok(a.p2_name,B))||(ok(a.p2_name,A)&&ok(a.p1_name,B)))) return;
-      const o=Math.abs(a.orbit||0);
-      if(!best||o<best.o) best={a,o};
-    });
-    return best;
-  };
-  const _nomP=n=>PLANET_ES[n]||n;
-  const _txtAsp=b=>`${_nomP(b.a.p1_name)} ${ASPECT_ES[b.a.aspect]||b.a.aspect} ${_nomP(b.a.p2_name)} (orbe ${b.o.toFixed(1)})`;
-  const _posPlaneta=n=>_ptxt(_nomP(n),subject[String(n||'').toLowerCase()]);
-  const PERSONALES=['sun','moon','mercury','venus','mars'];
-  let extra=[];
-  if(grupo==='proposito'){
-    extra=[_ptxt('Nodo Norte',subject.true_north_lunar_node),_cuspide(10,'tenth_house')];
-  }else if(grupo==='vinculo'){
-    const b=_aspMin(['venus'],['mars','saturn','pluto']);
-    extra=[_ptxt('Venus',subject.venus),b?`Aspecto más cerrado de Venus: ${_txtAsp(b)}`:'(Venus no tiene aspecto directo con Marte, Saturno ni Plutón)'];
-  }else if(grupo==='trabajo'){
-    extra=[_ptxt('Saturno',subject.saturn),_cuspide(2,'second_house'),_cuspide(10,'tenth_house')];
-  }else if(grupo==='cambio'){
-    const b=_aspMin(['saturn'],PERSONALES);
-    extra=[_ptxt('Saturno',subject.saturn),b?`Aspecto más cerrado de Saturno con un planeta personal: ${_txtAsp(b)}`:'(Saturno no tiene aspecto directo con un planeta personal)'];
-  }else{
-    const b=_aspMin(['mercury','venus','mars'],['saturn','pluto']);
-    extra=b
-      ? [`Aspecto de menor orbe: ${_txtAsp(b)}`,_posPlaneta(b.a.p1_name),_posPlaneta(b.a.p2_name)]
-      : [_ptxt('Mercurio',subject.mercury)];
-  }
-  const extraStr=extra.filter(Boolean).map(l=>'- '+l).join('\n') || '- (sin datos extra disponibles: apoyate en Sol, Luna y Ascendente, sin inventar)';
-
-  return `La persona se llama ${nombre}. Su carta natal tiene estos datos:
-- Sol en ${solSign}, casa ${solHouse}
-- Luna en ${lunaSign}, casa ${lunaHouse}
-- Ascendente en ${ascSign}
-
-DATOS EXTRA, SOLO PARA LA SECCIÓN 4 (insumo interno: nunca los nombres en el texto):
-${extraStr}
-
-Escribí una LECTURA ESENCIAL GRATUITA para ${nombre} con EXACTAMENTE estas CUATRO secciones, en este orden. Cada título va entre dobles asteriscos en una línea propia.
-
-FUNCIÓN: es la puerta de entrada, no un informe. Es una lectura NATAL DESCRIPTIVA y cálida —NO evolutiva, terapéutica ni predictiva—, válida para cualquier carta. Tiene que hacer sentir a ${nombre} que la carta se calculó específicamente para ella, darle una comprensión breve pero valiosa y generar identificación. Se siente COMPLETA como experiencia gratuita, pero es claramente INICIAL: no entregues la profundidad del producto pago.
-
-TONO: describí con matices, nunca con juicios. NO uses calificativos negativos sobre la persona. Las preguntas o puertas abiertas NO deben presuponer un problema, una carencia ni una dificultad: abren curiosidad, no señalan algo "a corregir". Esta regla aplica a las secciones 1 a 3. La sección 4 describe una fricción a propósito: ahí sí se nombra una tensión, siempre como patrón a comprender, nunca como defecto ni condena.
-
-VOZ: segunda persona, "vos", directo a ${nombre}. Voseo rioplatense cálido y natural (sos, tenés, sentís, buscás, podés). Nunca tú/eres/tienes ni "a ti/para ti/contigo". Nunca "este Sol"/"esa Luna": decí "tu Sol", "tu Luna", "tenés".
-
-HABLÁ DE POSIBILIDADES: "podrías", "puede aparecer", "quizás reconozcas", "hay una necesidad de", "esta combinación puede expresarse como". Personal y concreto, sin llenarlo de "quizás".
-
-PROHIBIDO (respetar el sentido, no solo las palabras):
-- Biografía, infancia, trauma, heridas, mecanismos de defensa o causas psicológicas.
-- Interpretaciones de "mecanismo" emocional: guardar/reprimir/contener sentimientos, la vulnerabilidad como riesgo o peligro, la necesidad de control, "caparazón", "coraza", "escudo", "defensa", o que una energía "sabotea", "bloquea" o "frena" a otra.
-- Marcos evolutivos o terapéuticos: "camino emocional", "aprendizaje emocional", "lección", "proceso de crecimiento" y similares.
-- Grandilocuencia o exageración: nada de "construir un imperio", "conquistar el mundo" ni frases infladas.
-- Caracterizaciones de género: nada de "energía maternal/paternal" ni roles femenino/masculino.
-- Destino o misión: "viniste a", "tu verdadera identidad", "sos alguien que", "siempre", "nunca".
-- Nombrar o interpretar Nodos, Quirón, Lilith ni procesos evolutivos profundos.
-- Jerga de aspectos: "cuadratura", "oposición", "trígono", "sextil", "conjunción", "orbe".
-- Desarrollar Mercurio, Venus, Marte, Júpiter o Saturno (son del producto pago).
-- EXCEPCIÓN ÚNICA: los "DATOS EXTRA, SOLO PARA LA SECCIÓN 4" (planetas, Nodo, casas, aspecto) se usan SOLO como insumo interno de la sección 4, para describir una experiencia concreta. Nunca los nombres ni los desarrolles: ni planetas, ni nodos, ni signos de esos datos, ni números de casa, ni tipos de aspecto.
-- Interpretar elementos o modalidades: nada de fuego/tierra/aire/agua, cardinal/fijo/mutable, predominio, carencia ni "balance".
-- Cualquier texto comercial o invitación a comprar DENTRO de la lectura.
-- PROHIBIDO usar la frase "Y hay algo más en cómo vivís esto".
-Interpretá la combinación real signo + casa (no el signo genérico). No inventes datos que no estén acá. Neutralidad de género: sin "/a" ni duplicaciones; reformulá natural.
-REDACCIÓN NATURAL: usá construcciones correctas — "que tenga sustancia" (nunca "que sienta sustancia"); "te mostrás" o "te presentás" (nunca "te muestran"). Voseo reflexivo siempre. Cada oración que empiece con "Tu Sol…", "Tu Luna…" o "Tu Ascendente…" sigue en tercera persona ("Tu Ascendente te presenta…"), nunca "te presentás".
-
-FORMATO: empezá directo con "**Tu esencia solar**". Sin encabezado general, sin "#", sin "---". Usá EXACTAMENTE estos cuatro títulos, cada uno entre ** en su propia línea:
-
-**Tu esencia solar**
-Nombrá tu Sol en ${solSign} (casa ${solHouse}). Idea: su recurso central y qué necesita para expresarse. Una sola idea completa y certera sobre cómo se vive esta energía, sin relacionarla con las otras dos. EXACTAMENTE 3 oraciones. La tercera oración es una frase breve que deja abierto que hay más sobre esta energía y termina en puntos suspensivos. Cada sección debe usar una frase de cierre DISTINTA y propia de esa energía (no repitas estructura entre secciones). No cortes una frase a la mitad.
-
-**Tu mundo emocional**
-Nombrá tu Luna en ${lunaSign} (casa ${lunaHouse}). Idea: una necesidad emocional central y qué te ayuda a sentirte en contacto con vos, en tono descriptivo y cálido (sin calificativos negativos). Una sola idea completa y certera sobre cómo se vive esta energía, sin relacionarla con las otras dos. EXACTAMENTE 3 oraciones. La tercera oración es una frase breve que deja abierto que hay más sobre esta energía y termina en puntos suspensivos. Cada sección debe usar una frase de cierre DISTINTA y propia de esa energía (no repitas estructura entre secciones). No cortes una frase a la mitad.
-
-**Tu manera de entrar al mundo**
-Nombrá tu Ascendente en ${ascSign}. Idea: cómo iniciás, te mostrás o te vinculás con el entorno. Una sola idea completa y certera sobre cómo se vive esta energía, sin relacionarla con las otras dos. EXACTAMENTE 3 oraciones. La tercera oración es una frase breve que deja abierto que hay más sobre esta energía y termina en puntos suspensivos. Cada sección debe usar una frase de cierre DISTINTA y propia de esa energía (no repitas estructura entre secciones). No cortes una frase a la mitad.
-
-**${TITULO_GANCHO}**
-Esta sección muestra UNA tensión concreta que la persona vive en el área elegida: algo que le pasa, que se repite y que le cuesta entender. No describas virtudes ni capacidades: describí la fricción. Basala en los DATOS EXTRA (por ejemplo, una necesidad que choca con otra, o algo que busca pero que su propia forma de ser le complica).
-Estructura obligatoria: EXACTAMENTE 4 oraciones: situación cotidiana, contradicción, frase puente ("La explicación está en una parte de tu carta que todavía no se abrió.") y pregunta final.
-- 1 frase con la situación cotidiana reconocible y específica de esta carta, que empiece con "Es posible que te pase que…" o similar.
-- 1 frase que nombre la contradicción interna, sin explicar de dónde viene.
-- 1 frase puente corta: "La explicación está en una parte de tu carta que todavía no se abrió."
-- Cierre: una pregunta que la persona NO pueda responder sola, del tipo "¿por qué…?" o "¿qué es lo que…?". Prohibido cerrar con "¿te reconocés…?", "¿sentís que…?" o cualquier pregunta que se conteste con sí o no.
-Nunca halagues ni resuelvas la tensión. No nombres planetas, nodos, signos, casas ni tipos de aspecto. Nada de fatalismo: la tensión es un patrón a comprender, no un defecto. Sin texto comercial, sin mencionar informes ni compras. Entre 45 y 60 palabras.
-
-EJEMPLO DE TONO Y ESTRUCTURA (para un vínculo). Es solo una referencia: NO lo copies ni repitas sus frases; escribí una tensión propia, basada en los DATOS EXTRA de esta carta:
-"Es posible que te pase que, cuando alguien empieza a necesitarte más, sentís ganas de tomar distancia. Buscás cercanía, pero cuando llega, algo en vos se incomoda. La explicación está en una parte de tu carta que todavía no se abrió. ¿Qué es lo que se activa en vos justo cuando el vínculo se vuelve más profundo?"
-Si el área elegida es vínculos, NO uses la situación del ejemplo (distancia cuando el otro necesita más). Buscá otra tensión que surja de los datos de esta carta.
-
-EXTENSIÓN TOTAL: entre 165 y 210 palabras (máximo absoluto 230). No rellenes. Terminá con la pregunta final de la última sección, sin texto comercial ni despedida.`;
-}
+// ── LECTURA ESENCIAL GRATUITA (natal descriptivo, NO evolutivo) ──
+// La lectura esencial gratuita NO se arma acá: el prompt, el system y el modelo viven en el Worker
+// (producto "esencial"). El cliente solo manda nombre, necesidad y carta (ver llamarEsencial).
 
 // ── TEXTO BORROSO CON CANDADO — SOLO Lectura Esencial gratuita ──
 // Se agrega al DOM ya renderizado (no toca el texto, ni la caché, ni _lecturaContexto): debajo de las
@@ -2982,17 +2867,19 @@ async function enviarGateEsencial(){
   try{ sessionStorage.setItem('lead_email', email); }catch(e){}
   try{ localStorage.setItem('esencial_desbloqueada','1'); }catch(e){}
   desbloquearEsencial();
-  _enviarEsencialEnSegundoPlano(email);   // sin await: no bloquea ni tapa la lectura
+  _enviarEsencialEnSegundoPlano();   // sin await: no bloquea ni tapa la lectura
 }
 // Manda la esencial completa por mail (mismo endpoint y cuerpo que enviarPorMail('esencial')). Si falla,
 // solo queda en consola y en GA4: nunca se muestra un error sobre la lectura ya desbloqueada.
-async function _enviarEsencialEnSegundoPlano(email){
+// El Worker NO acepta texto ni destinatario del cliente: manda el texto que él mismo generó (lecturaId) al
+// mail del lead registrado (lead_token, que guardarLead acaba de dejar en este navegador).
+async function _enviarEsencialEnSegundoPlano(){
   try{
-    const ctx=_lecturaContexto['esencial']; if(!ctx || !ctx.texto) return;
+    const ctx=_lecturaContexto['esencial']; if(!ctx || !ctx.texto || !ctx.lecturaId) return;
     ga4('lectura_email_solicitado',{item_id:'esencial'});
     let rueda=''; try{ rueda=await rasterizarRueda(); }catch(e){}
     const res=await fetch(`${WORKER_URL}/enviar-lectura`,{ method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({ email, nombre:ctx.nombre, producto:'esencial', texto:ctx.texto, token:'', pagoId:'',
+      body:JSON.stringify({ producto:'esencial', lecturaId:ctx.lecturaId, lt:_leadTokenActual(), nombre:ctx.nombre,
         fecha:ctx.fecha, hora:ctx.hora, ciudad:ctx.ciudad, pais:ctx.pais, rueda, posiciones:[] }) });
     const data=await res.json();
     if(data && data.ok) ga4('lectura_email_enviada',{item_id:'esencial'});
@@ -3066,10 +2953,29 @@ async function enviarPorMail(producto) {
     if (RUEDA_NATAL.includes(producto)) rueda = await rasterizarRueda();
     // La rueda doble va cruda (ver rasterizarRueda): tal cual la manda la API.
     else if (RUEDA_PROPIA.includes(producto) && ctx.svgRueda) rueda = await rasterizarRueda(ctx.svgRueda, 1200, true);
-    const res=await fetch(`${WORKER_URL}/enviar-lectura`,{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({
+    let cuerpo;
+    if (producto === 'esencial') {
+      // La esencial gratis: el Worker no acepta texto ni destinatario del cliente. Primero se registra el mail
+      // (guardarLead devuelve el lead_token) y el Worker manda su propio texto (lecturaId) a ESE lead.
+      if (!ctx.lecturaId) {
+        if(errorEl){errorEl.textContent='Esta lectura venció. Volvé a calcular tu carta para enviarla.';errorEl.classList.remove('hidden');}
+        if(successEl)successEl.classList.add('hidden');
+        ga4('lectura_email_error',{item_id:producto,motivo:'sin_lectura'});
+        if(_btnEnviar){_btnEnviar.disabled=false;_btnEnviar.style.opacity='';}
+        return;
+      }
+      const okLead = await guardarLead(email, aceptaMarketing, '');
+      if (!okLead) {
+        if(errorEl){errorEl.textContent='No pudimos registrar tu mail en este momento. Intentá de nuevo.';errorEl.classList.remove('hidden');}
+        if(successEl)successEl.classList.add('hidden');
+        ga4('lectura_email_error',{item_id:producto,motivo:'lead'});
+        if(_btnEnviar){_btnEnviar.disabled=false;_btnEnviar.style.opacity='';}
+        return;
+      }
+      cuerpo = { producto, lecturaId:ctx.lecturaId, lt:_leadTokenActual(), nombre:ctx.nombre,
+        fecha:ctx.fecha, hora:ctx.hora, ciudad:ctx.ciudad, pais:ctx.pais, rueda, posiciones:[] };
+    } else {
+      cuerpo = {
         email,
         nombre:ctx.nombre,
         producto,
@@ -3083,7 +2989,12 @@ async function enviarPorMail(producto) {
         pais:ctx.pais,
         rueda,
         posiciones: ctx.posiciones || []
-      })
+      };
+    }
+    const res=await fetch(`${WORKER_URL}/enviar-lectura`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(cuerpo)
     });
     const data=await res.json();
     if(data.ok){
@@ -3095,10 +3006,10 @@ async function enviarPorMail(producto) {
       ga4('lectura_email_enviada',{item_id:producto}); // copia enviada (no es compra)
       // Guardar lead con la carta calculada (fire-and-forget). Si esta copia corresponde
       // a un pago confirmado (ctx.pagoId), el worker vincula la compra al lead.
-      guardarLead(email, aceptaMarketing, ctx.pagoId||'');
+      if(producto!=='esencial') guardarLead(email, aceptaMarketing, ctx.pagoId||'');   // la esencial ya lo registró arriba
     }
     else{
-      if(errorEl){errorEl.textContent='Error al enviar. Intentá de nuevo.';errorEl.classList.remove('hidden');}
+      if(errorEl){errorEl.textContent=(producto==='esencial' && data && data.error) ? data.error : 'Error al enviar. Intentá de nuevo.';errorEl.classList.remove('hidden');}
       if(successEl)successEl.classList.add('hidden');
       ga4('lectura_email_error',{item_id:producto,motivo:'envio'});
       // Re-habilitar para reintentar: la lectura sigue visible, no se pierde.
@@ -3189,16 +3100,18 @@ async function calcularCarta(origen) {
     // aplicarModoSoloPilares() ya dejó la vista en carta + Sol/Luna/Ascendente + oferta.
     if(LECTURA_ESENCIAL_ACTIVA){
       setLoaderText('escribiendo tu lectura esencial...');
-      const prompt=buildPromptBasico(nombre,chartData,needSel);
       try{
-        const esencialKey=cacheKey('cartaEsencialV5',fecha,hora,ciudad)+'_'+(needSel||'none');
-        const esencialCached=localStorage.getItem(esencialKey);
-        let interpBasica;
-        if(esencialCached){interpBasica=esencialCached;}
-        else{interpBasica=await llamarClaude(prompt, '', '', '', '', '', SYSTEM_NATAL_ESENCIAL);}
-        interpBasica=limpiarEsencial(interpBasica);                 // postproceso determinístico, SOLO esencial
-        if(!esencialCached){try{localStorage.setItem(esencialKey,interpBasica);}catch(e){}}
-        _lecturaContexto['esencial']={nombre,productoNombre:'Lectura Esencial Gratuita',texto:interpBasica,codigoPromo:'',fecha,hora,ciudad,pais};
+        // Caché V6: guarda {texto, lecturaId, ts}. Solo vale mientras el texto siga guardado en el Worker (48 h):
+        // sin lecturaId vigente no se podría mandar por mail, así que en ese caso se vuelve a generar.
+        const esencialKey=cacheKey('cartaEsencialV6',fecha,hora,ciudad)+'_'+(needSel||'none');
+        let esencialCached=null;
+        try{ const c=JSON.parse(localStorage.getItem(esencialKey)||'null'); if(c && c.texto && c.lecturaId && (Date.now()-c.ts) < 47*3600*1000) esencialCached=c; }catch(e){}
+        let interpBasica, lecturaId='';
+        if(esencialCached){interpBasica=esencialCached.texto; lecturaId=esencialCached.lecturaId;}
+        else{const r=await llamarEsencial(nombre,chartData,needSel); interpBasica=r.texto; lecturaId=r.lecturaId;}
+        interpBasica=limpiarEsencial(interpBasica);                 // el Worker ya lo limpia; acá es idempotente
+        if(!esencialCached && lecturaId){try{localStorage.setItem(esencialKey,JSON.stringify({texto:interpBasica,lecturaId,ts:Date.now()}));}catch(e){}}
+        _lecturaContexto['esencial']={nombre,productoNombre:'Lectura Esencial Gratuita',texto:interpBasica,lecturaId,codigoPromo:'',fecha,hora,ciudad,pais};
         if(!_gateEsencialOmitido(origen) && renderEsencialConGate(interpBasica)){
           // Gate activo: solo la primera sección completa + bloque de desbloqueo. NO se ofrece el envío por mail suelto.
         } else {

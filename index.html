@@ -399,7 +399,7 @@
       <!-- GATE DE EMAIL: bajo la primera sección. Ver renderEsencialConGate / enviarGateEsencial. -->
       <div id="gate-esencial" class="gate-esencial hidden">
         <div class="gate-esencial-titulo">Tu lectura sigue: cómo sentís y cómo te ven los demás</div>
-        <p style="font-size:13.5px;color:rgba(255,255,255,0.7);line-height:1.6;margin:0;">Dejá tu mail y la ves completa ahora. También te la mandamos para que la tengas guardada.</p>
+        <p style="font-size:13.5px;color:rgba(255,255,255,0.7);line-height:1.6;margin:0;">Dejá tu mail y desbloqueá el resto de tu lectura gratuita ahora. También te la mandamos para que la tengas guardada.</p>
         <input type="email" id="gate-email" placeholder="Tu email" autocomplete="email" />
         <!-- Casilla separada del acceso a la lectura: viene tildada y se puede destildar. -->
         <label style="display:grid;grid-template-columns:16px 1fr;gap:8px;font-size:12px;color:rgba(255,255,255,0.85);cursor:pointer;line-height:1.5;width:100%;box-sizing:border-box;text-transform:none;letter-spacing:normal;font-weight:400;">
@@ -407,7 +407,7 @@
           <span style="flex:1;">Quiero recibir novedades y lecturas de Espacio Libra. Me doy de baja cuando quiera.</span>
         </label>
         <p style="font-size:12px;color:rgba(255,255,255,0.6);line-height:1.5;margin:0;text-align:left;">Al continuar aceptás los <a href="https://espaciolibra.com/terminos" target="_blank" style="color:#82B366;">términos y condiciones</a>.</p>
-        <button type="button" id="gate-btn" class="btn-primary" disabled onclick="enviarGateEsencial()">Ver mi lectura completa</button>
+        <button type="button" id="gate-btn" class="btn-primary" disabled onclick="enviarGateEsencial()">Desbloquear mi lectura</button>
         <p id="gate-error" class="error-msg hidden"></p>
       </div>
       <!-- Resto de la lectura mientras el gate está activo: títulos + relleno borroso (el texto real no está en el DOM). -->
@@ -3191,7 +3191,7 @@ function reiniciar(){
   ['success-email-esencial','error-email-esencial'].forEach(ocultarMsg);
   // Gate de la esencial: vuelve a su estado inicial (la próxima consulta decide de nuevo si se muestra).
   ocultar('gate-esencial'); ocultarMsg('gate-error'); const _rg=document.getElementById('esencial-resto'); if(_rg) _rg.innerHTML='';
-  const _gb=document.getElementById('gate-btn'); if(_gb){ _gb.disabled=!_EMAIL_RE.test((document.getElementById('gate-email')?.value||'').trim()); _gb.textContent='Ver mi lectura completa'; }
+  const _gb=document.getElementById('gate-btn'); if(_gb){ _gb.disabled=!_EMAIL_RE.test((document.getElementById('gate-email')?.value||'').trim()); _gb.textContent='Desbloquear mi lectura'; }
   if(LECTURA_ESENCIAL_ACTIVA) mostrar('cta-temprano-completa');
   const _mkEs=document.getElementById('marketing-esencial'); if(_mkEs) _mkEs.checked=_mkEs.defaultChecked;
   // Restaurar los botones de compra: tras una compra exitosa quedan en display:none (líneas 1900-1901) o deshabilitados.
